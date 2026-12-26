@@ -32,6 +32,38 @@ export function isDebuggableUrl(url: string | undefined): boolean {
   return !NON_DEBUGGABLE_SCHEMES.some(scheme => url?.startsWith(scheme));
 }
 
+// The real Approval Center's authenticated origin is deliberately not a CDP
+// target. Other origins, including development and isolated test sites, retain
+// the normal selection/consent workflow. This is a supported-route control,
+// not proof of hardware input or protection against arbitrary software.
+export function isLiveApprovalOrigin(raw: unknown): boolean {
+  if (typeof raw !== 'string')
+    return false;
+  try {
+    let url = new URL(raw);
+    if (url.protocol === 'blob:')
+      url = new URL(url.origin);
+    return url.hostname.replace(/\.$/, '').toLowerCase() === 'caios-edge.taile28f03.ts.net'
+        && ((url.protocol === 'https:' && !url.port) || (url.protocol === 'http:' && !url.port));
+  } catch {
+    return false;
+  }
+}
+
+export function isLiveApprovalTab(tab: Pick<chrome.tabs.Tab, 'url' | 'pendingUrl'>): boolean {
+  return isLiveApprovalOrigin(tab.url) || isLiveApprovalOrigin(tab.pendingUrl);
+}
+
+export function assertNotLiveApprovalTab(tab: Pick<chrome.tabs.Tab, 'url' | 'pendingUrl'>): void {
+  if (isLiveApprovalTab(tab))
+    throw new Error('Live Approval Center is reserved for the owner; use the read-only pending view');
+}
+
+export function assertNotLiveApprovalNavigation(method: string, params?: { [key: string]: unknown }): void {
+  if (method === 'Page.navigate' && isLiveApprovalOrigin(params?.url))
+    throw new Error('Automated navigation to the live Approval Center is excluded');
+}
+
 export class OwnedTab {
   readonly tabId: number;
   readonly session: ClientSession;
@@ -48,12 +80,23 @@ export class OwnedTab {
   }
 
   async attach(requiredVersion: string): Promise<void> {
+    assertNotLiveApprovalTab(await chrome.tabs.get(this.tabId));
     await chrome.debugger.attach({ tabId: this.tabId }, requiredVersion);
-    if (this._disposed) {
+    try {
+      if (this._disposed) {
+        await this._detachDebugger();
+        return;
+      }
+      assertNotLiveApprovalTab(await chrome.tabs.get(this.tabId));
+      if (this._disposed) {
+        await this._detachDebugger();
+        return;
+      }
+      this._setAttached(true);
+    } catch (error) {
       await this._detachDebugger();
-      return;
+      throw error;
     }
-    this._setAttached(true);
   }
 
   async detach(): Promise<void> {
@@ -62,6 +105,10 @@ export class OwnedTab {
   }
 
   async sendCommand(cdpSessionId: string | undefined, method: string, params?: { [key: string]: unknown }): Promise<unknown> {
+    assertNotLiveApprovalNavigation(method, params);
+    assertNotLiveApprovalTab(await chrome.tabs.get(this.tabId));
+    if (this._disposed)
+      throw new Error('Tab ownership was released');
     const target = cdpSessionId ? { tabId: this.tabId, sessionId: cdpSessionId } : { tabId: this.tabId };
     return await chrome.debugger.sendCommand(target, method, params);
   }
@@ -108,7 +155,7 @@ export class OwnedTab {
 
   // The client attaches the debugger to each tab that is announced to it.
   private _announce(tab: chrome.tabs.Tab): void {
-    if (this._announced || !isDebuggableUrl(tab.url))
+    if (this._announced || isLiveApprovalTab(tab) || !isDebuggableUrl(tab.url))
       return;
     this._announced = true;
     this.session.tabClaimed(tab);

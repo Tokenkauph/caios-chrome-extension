@@ -15,7 +15,7 @@
  */
 
 
-import { isChromeNewTabUrl, isDebuggableUrl } from './ownedTab';
+import { isChromeNewTabUrl, isDebuggableUrl, isLiveApprovalTab, assertNotLiveApprovalTab } from './ownedTab';
 
 import type { ClientSession } from './clientSession';
 import type { TabGroupManager } from './tabGroupManager';
@@ -33,7 +33,7 @@ export class TabPicker {
 
   async candidates(): Promise<Candidates> {
     const [allTabs, groups] = await Promise.all([chrome.tabs.query({}), this._groups.unclaimedGroups()]);
-    const isFree = (tab: chrome.tabs.Tab) => this._registry.isFree(tab.id!);
+    const isFree = (tab: chrome.tabs.Tab) => this._registry.isFree(tab.id!) && !isLiveApprovalTab(tab);
     return {
       // A group is taken as a whole, so all its tabs must be free.
       groups: groups.map(group => ({
@@ -64,6 +64,7 @@ export class TabPicker {
     }
     if (selection.tabIds?.length) {
       const tabs = await Promise.all(selection.tabIds.map(tabId => chrome.tabs.get(tabId)));
+      tabs.forEach(assertNotLiveApprovalTab);
       if (tabs.length === 1 && isChromeNewTabUrl(tabs[0].url)) {
         // Convert only the exact tab the user approved, retaining its Chrome tab ID.
         // Never permit the debugger to attach to other Chrome-internal pages.
