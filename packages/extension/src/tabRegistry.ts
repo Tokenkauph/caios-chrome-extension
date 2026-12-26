@@ -15,7 +15,7 @@
  */
 
 
-import { OwnedTab, detachDebuggersOfPreviousServiceWorker } from './ownedTab';
+import { OwnedTab, detachDebuggersOfPreviousServiceWorker, isLiveApprovalTab, assertNotLiveApprovalTab } from './ownedTab';
 
 import type { ChromeListeners } from './chromeListeners';
 import type { ClientSession } from './clientSession';
@@ -31,6 +31,10 @@ export class TabRegistry {
     listeners.add(chrome.tabs.onCreated, tab => this._onTabCreated(tab));
     listeners.add(chrome.tabs.onRemoved, (tabId, removeInfo) => this._onTabRemoved(tabId, removeInfo));
     listeners.add(chrome.tabs.onUpdated, (tabId, changeInfo, tab) => {
+      if (isLiveApprovalTab(tab)) {
+        void this.release(tabId);
+        return;
+      }
       if (changeInfo.url !== undefined)
         this._tabs.get(tabId)?.didNavigate(tab);
     });
@@ -73,6 +77,7 @@ export class TabRegistry {
   }
 
   claim(tab: chrome.tabs.Tab, session: ClientSession, options: { announce: boolean } = { announce: true }): void {
+    assertNotLiveApprovalTab(tab);
     const tabId = tab.id!;
     const owner = this.ownerOf(tabId);
     if (owner === session)
@@ -105,7 +110,7 @@ export class TabRegistry {
 
   private _onTabCreated(tab: chrome.tabs.Tab): void {
     const opener = tab.openerTabId === undefined ? undefined : this.ownerOf(tab.openerTabId);
-    if (opener)
+    if (opener && !isLiveApprovalTab(tab))
       this.claim(tab, opener);
   }
 

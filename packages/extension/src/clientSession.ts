@@ -16,6 +16,7 @@
 
 
 import { checkCdpMethod } from './cdpPolicy';
+import { isLiveApprovalOrigin, assertNotLiveApprovalTab } from './ownedTab';
 
 import type { Channel } from './channel';
 import type { OwnedTab } from './ownedTab';
@@ -83,6 +84,8 @@ export class ClientSession {
       }
       case 'chrome.tabs.create': {
         const [{ url, active }] = params;
+        if (isLiveApprovalOrigin(url))
+          throw new Error('Automated creation of a live Approval Center tab is excluded');
         const tab = await chrome.tabs.create({ url, active });
         // The response announces the tab to the client.
         if (!this._channel.closed)
@@ -91,8 +94,10 @@ export class ClientSession {
       }
       case 'chrome.tabs.remove': {
         const tabIds = [params[0]].flat() as number[];
-        for (const tabId of tabIds)
+        for (const tabId of tabIds) {
           this._ownedTab({ tabId });
+          assertNotLiveApprovalTab(await chrome.tabs.get(tabId));
+        }
         return await chrome.tabs.remove(tabIds);
       }
     }
