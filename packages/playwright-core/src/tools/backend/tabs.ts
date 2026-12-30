@@ -17,7 +17,7 @@
 import * as z from 'zod';
 import { defineTool } from './tool';
 import { renderTabsMarkdown } from './response';
-import { settleWithin } from './caiosBoundedTab';
+import { observeOwnedDocument, settleWithin } from './caiosBoundedTab';
 
 const browserTabs = defineTool({
   capability: 'core-tabs',
@@ -81,6 +81,46 @@ const browserTabs = defineTool({
   },
 });
 
+const ownedIdentity = defineTool({
+  capability: 'core-tabs',
+  schema: {
+    name: 'browser_owned_identity',
+    title: 'Read owned browser document identity',
+    description: 'Observe browser-owned target, frame, and document loader for the one already selected extension tab at the exact expected URL. Does not authorize or perform actions.',
+    inputSchema: z.object({ url: z.string() }).strict(),
+    type: 'readOnly',
+  },
+  handle: async (context, params, response) => {
+    // No new attachment, target selection, navigation or CDP permission.
+    // The in-process MCP's existing Chromium page owns the root CDP session.
+    const [tab] = context.tabs();
+    if (!context.config.extension || !tab || context.tabs().length !== 1 ||
+        !tab.isCurrentTab() || tab.crashed || !params.url || tab.page.url() !== params.url)
+      throw new Error('Owned browser document unavailable');
+    const page = tab.page as unknown as {
+      _guid: string;
+      _connection: { toImpl?: (page: unknown) => {
+        delegate?: { _targetId?: string; _mainFrameSession?: {
+          _client?: { send: (method: 'Page.getFrameTree') => Promise<unknown> }
+        } }
+      } }
+    };
+    const implementation = page._connection.toImpl?.(page);
+    const delegate = implementation?.delegate;
+    const client = delegate?._mainFrameSession?._client;
+    if (!client || !delegate?._targetId)
+      throw new Error('Owned Chromium document unavailable');
+    const stillOwned = () => context.tabs().length === 1 && context.tabs()[0] === tab &&
+      tab.isCurrentTab() && !tab.crashed && !tab.page.isClosed() && tab.page.url() === params.url &&
+      page._connection.toImpl?.(page) === implementation &&
+      implementation?.delegate?._mainFrameSession?._client === client;
+    const identity = await observeOwnedDocument(params.url, page._guid, delegate._targetId,
+        () => client.send('Page.getFrameTree'), stillOwned);
+    response.addTextResult('CAIOS_OWNED_DOCUMENT_V1 ' + JSON.stringify(identity));
+  },
+});
+
 export default [
   browserTabs,
+  ownedIdentity,
 ];
